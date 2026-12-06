@@ -15,7 +15,8 @@
       "DMO_Eklenti.zip",
       "_headers",
       "_redirects",
-      "*.md"
+      "*.md",
+      "**/*.md"
     ],
     "rewrites": [
       {
@@ -24,6 +25,15 @@
       }
     ],
     "headers": [
+      {
+        "source": "/vendor/**",
+        "headers": [
+          {
+            "key": "Cache-Control",
+            "value": "public, max-age=604800"
+          }
+        ]
+      },
       {
         "source": "/",
         "headers": [

@@ -1,0 +1,3 @@
+# Üçüncü taraf kütüphane dosyaları bayt bayt korunmalı:
+# satır sonu (CRLF/LF) dönüşümü uygulanmaz.
+vendor/** -text
