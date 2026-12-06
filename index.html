@@ -2,7 +2,7 @@
 <html lang="tr">
 <head>
 <meta charset="UTF-8">
-<title>İhale Takip Programı v6.2</title>
+<title>İhale Takip Programı v6.3</title>
 <script src="vendor/xlsx.full.min.js?v=0.18.5"></script>
 <!-- FIREBASE BAŞLANGIÇ -->
 <script type="module">
@@ -375,7 +375,7 @@
 </div>
 
 <header>
-  <h1>🏥 İhale Takip Programı <span style="font-size:11px;opacity:.7;font-weight:400;" id="surumEtiket" title="Yüklü sürüm — güncel değilse Ctrl+F5 ile yenileyin">v6.2</span></h1>
+  <h1>🏥 İhale Takip Programı <span style="font-size:11px;opacity:.7;font-weight:400;" id="surumEtiket" title="Yüklü sürüm — güncel değilse Ctrl+F5 ile yenileyin">v6.3</span></h1>
   <div class="hdr-right">
     <span id="kullaniciEtiket" style="font-size:11px;opacity:.85;max-width:190px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;" title="Giriş yapan kullanıcı"></span>
     <span style="font-size:11px;opacity:.7;cursor:pointer;" id="kayitZaman" onclick="kaydetHemen()" title="Tıklayarak hemen kaydet"></span>
@@ -902,6 +902,53 @@
       </table>
     </div>
   </div>
+
+  <!-- TALEP DETAYI: siparişe dönüşmeyen / iptal edilen talepler -->
+  <div class="card" style="margin-top:14px;">
+    <h2>⚠️ İhale İptal / Alıma Dönüşmeyen Talepler <span class="badge no" id="talepIptalBadge">0 iptal</span></h2>
+    <div class="info-box">
+      Bu liste DMO <b>Talep Detayı</b> dosyasından gelir. Sipariş listesinde görünmeyen
+      <b>“İhale İptal Edildi, Yeniden İhale Edilecek / Edilmeyecek”</b> talepler ile
+      <b>“Alıma Dönüşmedi”</b> talepler burada görünür. <b>📄 Talep Detayı Yükle</b> ile dosyayı seçin;
+      <b>DMO Dosyası Yükle</b> de bu dosyayı otomatik tanır. İhale Takibi'nde aynı IKN + taşınır kodu
+      bulunan kayıt varsa <b>Alım Durumu</b> orada da güncellenir.
+    </div>
+    <div class="toolbar">
+      <input type="text" class="search" id="talepIptalArama" placeholder="🔍 Malzeme / taşınır / IKN / firma / şartname ara..." oninput="talepIptalRender()" style="min-width:260px;">
+      <select class="search" id="talepIptalFiltre" onchange="talepIptalRender()">
+        <option value="">İptal edilenler</option>
+        <option value="yeniden">Yeniden ihale edilecek</option>
+        <option value="yok">Yeniden ihale edilmeyecek</option>
+        <option value="donusmedi">Alıma dönüşmedi</option>
+        <option value="hepsi">Tüm talepler</option>
+      </select>
+      <button class="green" onclick="talepIptalExcelIndir()">📥 Excel İndir</button>
+      <button class="secondary" style="background:#0ea5e9;" onclick="talepDetayYukle()">📄 Talep Detayı Yükle</button>
+      <button class="secondary" style="background:#dc2626;" onclick="talepDetayTemizle()">🗑️ Temizle</button>
+    </div>
+    <div class="stats" id="talepIptalStats"></div>
+    <div class="table-wrap" style="max-height:52vh;">
+      <table class="ana-tablo">
+        <thead>
+          <tr>
+            <th>#</th>
+            <th style="min-width:200px;">Malzeme Adı</th>
+            <th>Taşınır Kodu</th>
+            <th>IKN</th>
+            <th>İhale Tarihi</th>
+            <th>Parti</th>
+            <th class="num">Miktar</th>
+            <th>Ölçü</th>
+            <th style="min-width:150px;">Alım Yapılan Firma</th>
+            <th style="min-width:220px;">Alım Durumu</th>
+            <th>Ana Liste</th>
+          </tr>
+        </thead>
+        <tbody id="talepIptalTbody"></tbody>
+      </table>
+    </div>
+    <div class="sayfalama" id="talepIptalSayfalama"></div>
+  </div>
 </div>
 
 <!-- DMO DETAY MODAL (AÇILIR PENCERE) -->
@@ -930,6 +977,7 @@ let onarimSayaci = 0;
 let copKutusu = [];
 let dmoAktarimlari = [];
 let dmoTeslimat = [];   // DMO sipariş/teslimat bilgileri (düz veritabanı satırları)
+let talepListe = [];    // DMO "Talep Detayı" satırları (ihale iptal / alıma dönüşmeyen talepler)
 /* DMO yardımcı durumları. init() bu bloktan sonra çalıştığı için burada
    tanımlanırlar (aşağıda tanımlanırsa ilk render'da TDZ hatası olur). */
 const dmoMalzemeCache = new WeakMap();  // satır nesnesi → malzeme listesi
@@ -982,6 +1030,9 @@ function firmaDegeriGecerliMi(s) {
   if (!k) return false;
   return !/^(degerlendirme|ihaleiptal|iptaledildi|ihalesonaerdi|ihaleyok)/.test(k);
 }
+/* "İptal" kelimesi dosyalarda Türkçe büyük İ ile gelir ("İhale İptal Edildi").
+   /iptal/i bu harfle eşleşmediği için karşılaştırma trLower üzerinden yapılır. */
+function durumIptalMi(s) { return trLower(s).indexOf('iptal') >= 0; }
 function esc(s) {
   return (s == null ? '' : String(s))
     .replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;');
@@ -1538,6 +1589,16 @@ function dmoTeslimatObj(r) {
     ek: (r.ek || []).map(e => ({ bolum: e.bolum || '', alanlar: (e.alanlar || []).map(a => ({ k: a.k, v: a.v })) }))
   };
 }
+/* Talep detayı satırı: düz alanlar (Firebase'de küçük ve hızlı) */
+function talepSatirObj(t) {
+  return {
+    _id: t._id || '', malzemeAdi: t.malzemeAdi || '', sartname: t.sartname || '',
+    tasinir: t.tasinir || '', parti: t.parti ?? '', miktar: t.miktar ?? '', olcu: t.olcu || '',
+    ikn: t.ikn || '', tarih: t.tarih || '', firma: t.firma || '', urun: t.urun || '',
+    fiyat: t.fiyat ?? '', talepDurum: t.talepDurum || '', alimDurum: t.alimDurum || '',
+    kaynak: t.kaynak || ''
+  };
+}
 function ihaleSatirObj(h) {
   const ana = anaListe[h.anaIdx];
   return {
@@ -1596,12 +1657,12 @@ function yerelKaydet() {
 function yerelKaydetHemen() {
   if (yerelTimer) { clearTimeout(yerelTimer); yerelTimer = null; }
   try {
-    localStorage.setItem('ihale_takip_v5', JSON.stringify({ anaListe, ihaleListe, stokMap, dmoTeslimat }));
+    localStorage.setItem('ihale_takip_v5', JSON.stringify({ anaListe, ihaleListe, stokMap, dmoTeslimat, talepListe }));
   } catch(e) {
     /* Kota dolarsa çevrimdışı kopyayı DMO teslimatını kırparak sakla. */
     try {
       localStorage.setItem('ihale_takip_v5', JSON.stringify({
-        anaListe, ihaleListe, stokMap, dmoTeslimat: dmoTeslimat.slice(0, 500)
+        anaListe, ihaleListe, stokMap, dmoTeslimat: dmoTeslimat.slice(0, 500), talepListe
       }));
     } catch(e2) {}
   }
@@ -1630,7 +1691,8 @@ function kayitYukleri() {
     ihale_liste: ihaleListe.map(ihaleSatirObj),
     stok_map: Object.entries(stokMap).map(([k, v]) => ({ tasinir: k, id: v.id ?? '', kaynak: v.kaynak ?? '' })),
     dmo_aktarimlari: dmoAktarimlari.map(dmoAktarimObj),
-    dmo_teslimat: dmoTeslimat.map(dmoTeslimatObj)
+    dmo_teslimat: dmoTeslimat.map(dmoTeslimatObj),
+    talep_liste: talepListe.map(talepSatirObj)
   };
   /* `dmo_aktarimlari` içindeki oncekiVeriler metinleri büyük olduğu için
      yeniden serileştirilmeden, uzunluk + kimlik ile imzalanır. */
@@ -1639,6 +1701,7 @@ function kayitYukleri() {
     ihale_liste: fbImza(yukler.ihale_liste),
     stok_map: fbImza(yukler.stok_map),
     dmo_teslimat: fbImza(yukler.dmo_teslimat),
+    talep_liste: fbImza(yukler.talep_liste),
     dmo_aktarimlari: yukler.dmo_aktarimlari.map(function(o) {
       return [o.id, o.dosyaAdi, o.tarih, o.malzemeSayisi, o.oncekiVeriler.length].join('|');
     }).join('~')
@@ -1736,7 +1799,7 @@ function doluSatirlar(liste) {
   return (liste || []).filter(o => o && typeof o === 'object' &&
     Object.keys(o).some(k => o[k] !== '' && o[k] !== null && o[k] !== undefined));
 }
-const FB_TABLOLAR = ['ana_liste', 'ihale_liste', 'stok_map', 'dmo_teslimat', 'dmo_aktarimlari'];
+const FB_TABLOLAR = ['ana_liste', 'ihale_liste', 'stok_map', 'dmo_teslimat', 'dmo_aktarimlari', 'talep_liste'];
 /* Tablolar ayrı ayrı okunur: değişiklik günlüğü veri indirmesine dâhil
    edilmez ve küçük yanıtlar daha hızlı iner. */
 async function fbTablolariOku() {
@@ -1807,6 +1870,13 @@ async function sunucudanYukle() {
       kurtarilan.push('dmo_teslimat');
     }
 
+    // TALEP DETAYI (ihale iptal edilen / alıma dönüşmeyen talepler)
+    if (Array.isArray(data.talep_liste) && data.talep_liste.length) {
+      talepListe = data.talep_liste.filter(t => t && (t._id || t.tasinir || t.malzemeAdi));
+    } else if (talepListe.length) {
+      kurtarilan.push('talep_liste');
+    }
+
     dmoVeriGecersiz();
     anaIdxleriYenile();
     /* Sunucudan gelen içerik yazılmış sayılır; değişmeyen tablo geri gönderilmez. */
@@ -1832,6 +1902,7 @@ function yereldenYukle() {
     ihaleListe = data.ihaleListe || [];
     stokMap = data.stokMap || {};
     dmoTeslimat = Array.isArray(data.dmoTeslimat) ? data.dmoTeslimat : [];
+    talepListe = Array.isArray(data.talepListe) ? data.talepListe : [];
     ihaleListe.forEach(h => { if (!h.partiler) h.partiler = []; });
     dmoVeriGecersiz();
     anaIdxleriYenile();
@@ -2500,14 +2571,15 @@ function idDuzenle(idx, ev) {
 ============================================================ */
 const SAYFA_SECENEKLERI = [100, 200, 500, 1000, 0];
 let sayfaBoyutu = 200;
-const sayfaDurumu = { ana: 1, ihale: 1, teslimat: 1, hafiza: 1 };
+const sayfaDurumu = { ana: 1, ihale: 1, teslimat: 1, hafiza: 1, talep: 1 };
 const kirliSekmeler = new Set();
 const sonFiltreImza = {};
 const SAYFA_RENDER = {
   ana: () => anaRender(),
   ihale: () => ihaleRender(),
   teslimat: () => teslimatRender(),
-  hafiza: () => hafizaRender()
+  hafiza: () => hafizaRender(),
+  talep: () => talepIptalRender()
 };
 /* Sekme kimliği → o sekmenin tablo anahtarı */
 const SEKME_TABLO = { ana: 'ana', ihale: 'ihale', teslimat: 'teslimat', stok: 'hafiza' };
@@ -2541,7 +2613,8 @@ function sayfaGit(ad, sayfa) {
 function sayfaBoyutuDegistir(deger) {
   sayfaBoyutu = Number(deger) || 0;
   Object.keys(sayfaDurumu).forEach(k => { sayfaDurumu[k] = 1; });
-  Object.keys(SAYFA_RENDER).forEach(ad => { if (sekmeAktifMi(ad)) SAYFA_RENDER[ad](); });
+  /* Her render kendi sekmesi kapalıysa hiçbir şey çizmez. */
+  Object.keys(SAYFA_RENDER).forEach(ad => SAYFA_RENDER[ad]());
 }
 function sayfalamaCiz(id, ad, toplam) {
   const kap = document.getElementById(id);
@@ -2600,7 +2673,7 @@ function anaRender() {
     const ihalesi = ihaleHaritasi.get(i) || [];
     const ihaleDurum = ihalesi.length === 0 ? '<span class="badge wait">Yok</span>' :
       ihalesi.some(x => /sona erdi/i.test(x.alimDurum)) ? '<span class="badge ok">Var</span>' :
-      ihalesi.some(x => /iptal/i.test(x.alimDurum)) ? '<span class="badge no">İptal</span>' :
+      ihalesi.some(x => durumIptalMi(x.alimDurum)) ? '<span class="badge no">İptal</span>' :
       '<span class="badge wait">?</span>';
     const dmoAdet = dmoTeslimat.length
       ? ihalesi.reduce((s, h) => s + (dmoKayitlariBul(h).satirlar || []).length, 0)
@@ -2821,13 +2894,13 @@ function ihaleRender() {
     const siraNo = dilim.bas + sira + 1;
     const durum = !h ? '<span class="badge wait">Henüz İhale Yok</span>' :
       /sona erdi/i.test(h.alimDurum) ? '<span class="badge ok">' + esc(h.alimDurum) + '</span>' :
-      /iptal/i.test(h.alimDurum) ? '<span class="badge no">' + esc(h.alimDurum) + '</span>' :
+      durumIptalMi(h.alimDurum) ? '<span class="badge no">' + esc(h.alimDurum) + '</span>' :
       '<span class="badge wait">' + esc(h.alimDurum || '-') + '</span>';
     let sinif = '';
     if (s.baglantisiz) sinif = 'ihale-iptal';
     else if (!h) sinif = 'ihale-bekle';
     else if (/sona erdi/i.test(h.alimDurum)) sinif = 'ihale-var';
-    else if (/iptal/i.test(h.alimDurum)) sinif = 'ihale-iptal';
+    else if (durumIptalMi(h.alimDurum)) sinif = 'ihale-iptal';
     satirHtml.push(`${sinif ? `<tr class="${sinif}">` : '<tr>'}
       <td>${siraNo}</td>
       <td>${esc(a.id) || '<span style="color:#dc2626;">YOK</span>'}</td>
@@ -3438,6 +3511,11 @@ async function dmoTerminYukle() {
 
     try {
       const rows = await dmoDosyaOku(file);
+      if (talepDetayFormatiMi(rows)) {
+        if (st) st.textContent = eskiMetin;
+        await talepDetayIsle(rows, file.name);
+        return;
+      }
       const okunan = dmoSatirlariOlustur(rows, file.name);
       if (!okunan.length) throw new Error('Dosyada işlenecek satır bulunamadı.');
 
@@ -5669,6 +5747,12 @@ async function dmoTeslimatYukle() {
     if (badge) { badge.textContent = '⏳ okunuyor...'; badge.style.background = '#f59e0b'; }
     try {
       const rows = await dmoDosyaOku(file);
+      /* Talep Detayı dosyası sipariş listesi değildir; iptal edilen talepler
+         yalnızca orada görünür ve ayrı işlenir. */
+      if (talepDetayFormatiMi(rows)) {
+        await talepDetayIsle(rows, file.name);
+        return;
+      }
       const okunan = dmoSatirlariOlustur(rows, file.name);
       if (!okunan.length) throw new Error('Dosyada işlenecek satır bulunamadı.');
 
@@ -5728,6 +5812,337 @@ function dmoTeslimatExcelIndir() {
   const ws = XLSX.utils.json_to_sheet(satirlar);
   const wb = XLSX.utils.book_new();
   excelIndir(wb, ws, 'DMO Teslimat', `dmo_teslimat_${tarihDamga()}.xlsx`);
+}
+
+/* ============================================================
+   TALEP DETAYI  ·  İHALE İPTAL EDİLENLER
+   DMO "Talep Detayı" dosyası, sipariş listesinde görünmeyen talepleri
+   satır satır verir: ihaleye çıkıp İPTAL edilen malzemeler yalnızca bu
+   dosyada görünür (sipariş oluşmadığı için DMO İş Listesi'ne düşmez).
+     Malzeme Adı · Sipariş Parti No · Miktar · Ölçü
+     Şartname No / Jenerik Kodu · IKN · İhale Tarihi
+     Alım Yapılan Firma · Alımı Yapılan Ürün · Satış Birim Fiyatı (TL)
+     Talep Durumu · Alım Durumu
+   "Şartname No" içindeki 27xxxxxxx taşınır kodu, IKN ise ihale numarasıdır;
+   ikisi + parti no satırın kimliğidir (dosya tekrar yüklenince çoğalmaz).
+============================================================ */
+const TALEP_ESLEME = {
+  malzeme:    ['malzeme adı', 'malzeme adi', 'malzeme tanımı', 'malzeme tanimi', 'ürün adı', 'urun adi'],
+  parti:      ['sipariş parti no', 'siparis parti no', 'sipariş parti', 'siparis parti', 'parti no'],
+  miktar:     ['miktar'],
+  olcu:       ['ölçü', 'olcu'],
+  sartname:   ['şartname no / jenerik kodu', 'şartname no', 'sartname no', 'jenerik kodu', 'jenerik'],
+  ikn:        ['ikn', 'ihale no', 'ihale numarası', 'ihale numarasi'],
+  tarih:      ['ihale tarihi / pazarlık tarihi', 'ihale tarihi', 'pazarlık tarihi', 'pazarlik tarihi'],
+  firma:      ['alım yapılan firma', 'alim yapilan firma', 'tedarikçi', 'tedarikci'],
+  urun:       ['alımı yapılan ürün', 'alimi yapilan urun'],
+  fiyat:      ['satış birim fiyatı (tl)', 'satış birim fiyatı', 'satis birim fiyati', 'satış birim', 'birim fiyat'],
+  talepDurum: ['talep durumu', 'talep durum'],
+  alimDurum:  ['alım durumu', 'alim durumu']
+};
+/* "28.09.2026 09:00:00" / "2.11.2026 09:00:00" → "28.09.2026" / "02.11.2026"
+   (saat bilgisi tarih alanını bozmasın, gün/ay iki haneye tamamlanır) */
+function talepTarihNorm(v) {
+  const s = tarihNorm(norm(v));
+  const m = s.match(/^(\d{1,2})\.(\d{1,2})\.(\d{4})/);
+  if (!m) return s;
+  return String(m[1]).padStart(2, '0') + '.' + String(m[2]).padStart(2, '0') + '.' + m[3];
+}
+/* Şartname numarasındaki taşınır kodu: "SMT3697.270012214" → 270012214 */
+function talepKodu(sartname) {
+  const m = norm(sartname).match(/(27\d{7})/);
+  return m ? m[1] : '';
+}
+function talepBasliklari(rows) {
+  const hIdx = baslikBul(rows, ['şartname no / jenerik kodu', 'şartname no', 'jenerik kodu', 'alım durumu'], 60);
+  if (hIdx < 0) return null;
+  const headers = (rows[hIdx].row || []).map(norm);
+  const kol = {};
+  Object.keys(TALEP_ESLEME).forEach(k => { kol[k] = findCol(headers, TALEP_ESLEME[k]); });
+  return { hIdx: hIdx, headers: headers, kol: kol };
+}
+/* Dosya "Talep Detayı" mı? Sipariş listesinde SIPARIS_NO bulunur,
+   talep detayında bulunmaz; ayrıca Alım Durumu + Şartname No vardır. */
+function talepDetayFormatiMi(rows) {
+  const b = talepBasliklari(rows);
+  if (!b) return false;
+  if (b.kol.sartname < 0 || b.kol.alimDurum < 0) return false;
+  return findCol(b.headers, ['sipariş no', 'siparis no']) < 0;
+}
+function talepDetaySatirlariOlustur(rows, dosyaAdi) {
+  const b = talepBasliklari(rows);
+  if (!b) throw new Error('Başlık satırı bulunamadı (Şartname No / Alım Durumu sütunları yok).');
+  if (b.kol.sartname < 0) throw new Error('"Şartname No / Jenerik Kodu" sütunu bulunamadı; dosya Talep Detayı biçiminde değil.');
+  if (b.kol.alimDurum < 0) throw new Error('"Alım Durumu" sütunu bulunamadı; iptal bilgisi bu dosyadan okunamaz.');
+  const kol = b.kol;
+  const al = (r, c) => (c >= 0 ? norm(r[c]) : '');
+  const kayitlar = [];
+  let atlanan = 0;
+  for (let i = b.hIdx + 1; i < rows.length; i++) {
+    const r = rows[i].row || [];
+    const malzemeAdi = al(r, kol.malzeme);
+    const sartname = al(r, kol.sartname);
+    if (!sartname && !malzemeAdi) continue;
+    const tasinir = talepKodu(sartname);
+    const ikn = al(r, kol.ikn);
+    const parti = al(r, kol.parti);
+    if (!tasinir && (!ikn || /^[-–—.]+$/.test(ikn))) { atlanan++; continue; }
+    const fiyat = kol.fiyat >= 0 ? numNorm(r[kol.fiyat]) : '';
+    const kayit = {
+      _id: [tasinir || metinSikistir(malzemeAdi).slice(0, 40), norm(ikn) || '-', parti || '1'].join('|'),
+      malzemeAdi: malzemeAdi,
+      sartname: sartname,
+      tasinir: tasinir,
+      parti: parti,
+      miktar: kol.miktar >= 0 ? numNorm(r[kol.miktar]) : '',
+      olcu: al(r, kol.olcu),
+      ikn: ikn,
+      tarih: kol.tarih >= 0 ? talepTarihNorm(r[kol.tarih]) : '',
+      firma: al(r, kol.firma),
+      urun: al(r, kol.urun),
+      fiyat: fiyat,
+      talepDurum: al(r, kol.talepDurum),
+      alimDurum: al(r, kol.alimDurum),
+      kaynak: dosyaAdi || ''
+    };
+    /* "-" ile doldurulmuş hücre bilgi değildir. */
+    ['ikn', 'tarih', 'firma', 'urun'].forEach(a => { if (/^[-–—.]+$/.test(kayit[a])) kayit[a] = ''; });
+    if (typeof kayit.fiyat === 'string' && /^[-–—.]+$/.test(kayit.fiyat)) kayit.fiyat = '';
+    kayitlar.push(kayit);
+  }
+  return { kayitlar: kayitlar, atlanan: atlanan, hIdx: b.hIdx };
+}
+function talepDetayBirlestir(okunan, korunacak) {
+  const mevcut = new Map();
+  if (korunacak) talepListe.forEach(t => mevcut.set(t._id, t));
+  let eklenen = 0, guncellenen = 0;
+  okunan.forEach(t => {
+    if (mevcut.has(t._id)) guncellenen++; else eklenen++;
+    mevcut.set(t._id, t);
+  });
+  talepListe = Array.from(mevcut.values());
+  return { eklenen: eklenen, guncellenen: guncellenen };
+}
+/* İhale Takibi'ndeki aynı (taşınır kodu + IKN) kaydını dosyadaki
+   durum/firma/miktar bilgisiyle günceller. Yeni ihale kaydı AÇMAZ:
+   iptal edilen talebin siparişi olmadığı için iş listesi şişmez. */
+function talepIhaleKayitlariniGuncelle(kayitlar) {
+  if (!ihaleListe.length || !kayitlar.length) return 0;
+  const harita = new Map();
+  ihaleListe.forEach(h => {
+    const ana = h.anaIdx >= 0 ? anaListe[h.anaIdx] : null;
+    const kod = ihaleTasinirKodu(h.anaTasinir || (ana ? ana.tasinir : ''));
+    if (!kod || !norm(h.ikn)) return;
+    const k = kod + '|' + norm(h.ikn);
+    if (!harita.has(k)) harita.set(k, h);
+  });
+  let adet = 0;
+  kayitlar.forEach(t => {
+    if (!t.tasinir || !t.ikn) return;
+    const h = harita.get(t.tasinir + '|' + t.ikn);
+    if (!h) return;
+    const deg = ihaleKaydiGuncelle(h, {
+      malzemeAdi: t.malzemeAdi, firma: t.firma, urun: t.urun, fiyat: t.fiyat,
+      talepDurum: t.talepDurum, alimDurum: t.alimDurum, tarih: t.tarih,
+      partiler: t.parti ? [{ no: Number(t.parti) || 1, miktar: Number(t.miktar) || 0 }] : [],
+      anaIdx: -1, anaTasinir: t.tasinir
+    });
+    if (deg.length) adet++;
+  });
+  if (adet) dmoVeriGecersiz();
+  return adet;
+}
+async function talepDetayIsle(rows, dosyaAdi) {
+  const sonuc = talepDetaySatirlariOlustur(rows, dosyaAdi);
+  const kayitlar = sonuc.kayitlar;
+  if (!kayitlar.length) throw new Error('Dosyada işlenecek talep satırı bulunamadı.');
+  const birlestir = talepListe.length
+    ? confirm(`Mevcut ${talepListe.length} talep detayı satırı korunsun mu?\n\nTamam = birleştir (aynı satır güncellenir)\nVazgeç = talep detayı listesini yenisiyle değiştir`)
+    : true;
+  const { eklenen, guncellenen } = talepDetayBirlestir(kayitlar, birlestir);
+  const guncellenenIhale = talepIhaleKayitlariniGuncelle(kayitlar);
+  kaydet();
+  talepIptalRender();
+  ihaleRender();
+  anaRender();
+  const iptal = talepListe.filter(t => durumIptalMi(t.alimDurum)).length;
+  const donusmedi = talepListe.filter(t => talepDonusmediMi(t)).length;
+  logEkle('Yükleme', 'Talep detayı yüklendi (ihale iptal edilenler)', dosyaAdi,
+    `${kayitlar.length} satır okundu · ${eklenen} yeni, ${guncellenen} güncellendi · ${iptal} iptal, ${donusmedi} alıma dönüşmedi` +
+    (guncellenenIhale ? ` · ${guncellenenIhale} ihale kaydı güncellendi` : ''));
+  alert(`✅ Talep detayı yüklendi.\n\n• Okunan satır: ${kayitlar.length}` +
+    (sonuc.atlanan ? `\n• Atlandı (taşınır kodu/IKN yok): ${sonuc.atlanan}` : '') +
+    `\n• Yeni: ${eklenen}\n• Güncellenen: ${guncellenen}` +
+    `\n• İhale iptal edilen: ${iptal}\n• Alıma dönüşmeyen: ${donusmedi}` +
+    (guncellenenIhale ? `\n• İhale Takibi'nde güncellenen kayıt: ${guncellenenIhale}` : '') +
+    `\n\nℹ️ İptal edilen talepler aşağıdaki ⚠️ listesinde görünür.`);
+  return { kayitlar: kayitlar, eklenen: eklenen, guncellenen: guncellenen, guncellenenIhale: guncellenenIhale };
+}
+function talepDetayYukle() {
+  const input = document.createElement('input');
+  input.type = 'file';
+  input.accept = '.xlsx,.xls,.csv';
+  input.onchange = async (ev) => {
+    const file = ev.target.files[0];
+    if (!file) { input.remove(); return; }
+    const badge = document.getElementById('talepIptalBadge');
+    if (badge) badge.textContent = '⏳ okunuyor...';
+    try {
+      const rows = await dmoDosyaOku(file);
+      await talepDetayIsle(rows, file.name);
+    } catch (err) {
+      alert('❌ ' + err.message);
+      console.error(err);
+    } finally {
+      input.remove();
+      talepIptalRender();
+    }
+  };
+  document.body.appendChild(input);
+  input.click();
+}
+function talepDetayTemizle() {
+  if (!talepListe.length) { alert('Talep detayı kaydı yok.'); return; }
+  if (!confirm(`${talepListe.length} talep detayı satırı silinecek. Emin misiniz?`)) return;
+  const onceki = talepListe.length;
+  talepListe = [];
+  kaydetIzinli(['talep_liste']);
+  talepIptalRender();
+  logEkle('Silme', 'Talep detayı temizlendi', '-', `${onceki} satır silindi`);
+}
+/* "Alıma Dönüşmedi": talep var, ihale hiç oluşmamış */
+function talepDonusmediMi(t) {
+  return trLower(t && t.talepDurum).indexOf('donusmedi') >= 0;
+}
+function talepDurumSinifi(t) {
+  if (talepDonusmediMi(t)) return 'donusmedi';
+  const d = trLower(t && t.alimDurum);
+  if (d.indexOf('edilmeyecek') >= 0) return 'yok';
+  if (d.indexOf('iptal') >= 0) return 'yeniden';
+  if (d.indexOf('sona erdi') >= 0) return 'sonaerdi';
+  return 'diger';
+}
+function talepDurumEtiketi(t) {
+  const s = talepDurumSinifi(t);
+  if (s === 'donusmedi') return '<span class="badge" style="background:#94a3b8;">Alıma Dönüşmedi</span>';
+  if (s === 'yok') return '<span class="badge no">' + esc(t.alimDurum) + '</span>';
+  if (s === 'yeniden') return '<span class="badge no" style="background:#f97316;" title="İhale iptal edildi; yeniden ihaleye çıkılacak">' + esc(t.alimDurum) + '</span>';
+  if (s === 'sonaerdi') return '<span class="badge ok">' + esc(t.alimDurum) + '</span>';
+  return '<span class="badge wait">' + (esc(t.alimDurum) || '-') + '</span>';
+}
+function talepIptalFiltrele() {
+  const q = trLower((document.getElementById('talepIptalArama') || {}).value || '');
+  const f = (document.getElementById('talepIptalFiltre') || {}).value || '';
+  const sayim = { iptal: 0, yeniden: 0, yok: 0, donusmedi: 0, sonaerdi: 0, diger: 0 };
+  talepListe.forEach(t => {
+    const s = talepDurumSinifi(t);
+    sayim[s] = (sayim[s] || 0) + 1;
+    if (s === 'yeniden' || s === 'yok') sayim.iptal++;
+  });
+  const goster = talepListe.filter(t => {
+    const s = talepDurumSinifi(t);
+    if (f === 'yeniden' && s !== 'yeniden') return false;
+    if (f === 'yok' && s !== 'yok') return false;
+    if (f === 'donusmedi' && s !== 'donusmedi') return false;
+    if (!f && s !== 'yeniden' && s !== 'yok') return false;
+    if (!q) return true;
+    const hay = [t.malzemeAdi, t.tasinir, t.ikn, t.firma, t.sartname, t.alimDurum, t.talepDurum, t.tarih].join(' ');
+    return trLower(hay).indexOf(q) >= 0;
+  });
+  return { goster: goster, sayim: sayim, q: q, f: f };
+}
+function talepIptalRender() {
+  if (!sekmeAktifMi('dmois')) { kirliSekmeler.add('talep'); return; }
+  kirliSekmeler.delete('talep');
+  const tbody = document.getElementById('talepIptalTbody');
+  if (!tbody) return;
+  const { goster, sayim, q, f } = talepIptalFiltrele();
+  const stats = document.getElementById('talepIptalStats');
+  if (stats) {
+    stats.innerHTML = `
+      <span class="stat-pill">${talepListe.length} talep satırı</span>
+      <span class="stat-pill" style="border-left-color:#dc2626;">${sayim.iptal} iptal edilen</span>
+      <span class="stat-pill" style="border-left-color:#f59e0b;">${sayim.yeniden} yeniden ihale edilecek</span>
+      <span class="stat-pill" style="border-left-color:#7c3aed;">${sayim.yok} yeniden ihale edilmeyecek</span>
+      <span class="stat-pill" style="border-left-color:#64748b;">${sayim.donusmedi} alıma dönüşmedi</span>
+      <span class="stat-pill" style="border-left-color:#16a34a;">${sayim.sonaerdi} ihale sona erdi</span>`;
+  }
+  const badge = document.getElementById('talepIptalBadge');
+  if (badge) badge.textContent = sayim.iptal + ' iptal';
+  if (!talepListe.length) {
+    tbody.innerHTML = `<tr><td colspan="11"><div class="empty-state"><h3>Talep detayı yüklenmedi</h3>
+      <div style="font-size:12px;color:#64748b;margin-top:6px;">DMO <b>Talep Detayı</b> dosyasını <b>📄 Talep Detayı Yükle</b> ile seçin.</div>
+    </div></td></tr>`;
+    sayfalamaCiz('talepIptalSayfalama', 'talep', 0);
+    return;
+  }
+  if (!goster.length) {
+    tbody.innerHTML = `<tr><td colspan="11"><div class="empty-state"><h3>Kayıt yok</h3>
+      <div style="font-size:12px;color:#64748b;margin-top:6px;">Seçilen filtreye uyan talep bulunamadı.</div>
+    </div></td></tr>`;
+    sayfalamaCiz('talepIptalSayfalama', 'talep', 0);
+    return;
+  }
+  /* Ana Liste eşleşmesi tek geçişte: satır başına arama yapılmaz. */
+  const anaHarita = new Map();
+  anaListe.forEach(a => {
+    const k = tasinirAnahtar(a.tasinir);
+    if (k && !anaHarita.has(k)) anaHarita.set(k, a);
+  });
+  filtreDegisti('talep', q + '|' + f);
+  const dilim = sayfaDilimi('talep', goster.length);
+  const html = [];
+  goster.slice(dilim.bas, dilim.bit).forEach((t, i) => {
+    const ana = t.tasinir ? anaHarita.get(tasinirAnahtar(t.tasinir)) : null;
+    const sinif = talepDurumSinifi(t);
+    const anaHucre = !t.tasinir
+      ? '<span style="color:#94a3b8;">—</span>'
+      : (ana ? `<span class="badge ok" title="${esc(ana.malzeme || '')}">Listede</span>`
+             : '<span class="badge no" title="Bu taşınır kodu Ana Liste\'de yok">Yok</span>');
+    const miktar = (t.miktar === '' || t.miktar == null)
+      ? '<span style="color:#94a3b8;">—</span>'
+      : Number(t.miktar).toLocaleString('tr-TR');
+    const satirSinif = sinif === 'yeniden' ? 'ihale-iptal' : sinif === 'yok' ? 'partial'
+      : sinif === 'sonaerdi' ? 'ihale-var' : 'ihale-bekle';
+    html.push(`<tr class="${satirSinif}">
+      <td>${dilim.bas + i + 1}</td>
+      <td>${esc(t.malzemeAdi) || '-'}</td>
+      <td style="font-family:monospace;font-size:11px;">${esc(t.tasinir) || '-'}</td>
+      <td style="font-family:monospace;font-size:11px;">${esc(t.ikn) || '-'}</td>
+      <td style="white-space:nowrap;">${esc(t.tarih) || '-'}</td>
+      <td>${norm(t.parti) ? '<span class="badge period">P' + esc(t.parti) + '</span>' : '<span style="color:#94a3b8;">—</span>'}</td>
+      <td class="num">${miktar}</td>
+      <td>${esc(t.olcu) || '-'}</td>
+      <td>${esc(t.firma) || '<span style="color:#94a3b8;">—</span>'}</td>
+      <td>${talepDurumEtiketi(t)}</td>
+      <td>${anaHucre}</td>
+    </tr>`);
+  });
+  tbody.innerHTML = html.join('');
+  sayfalamaCiz('talepIptalSayfalama', 'talep', goster.length);
+}
+function talepIptalExcelIndir() {
+  if (!talepListe.length) { alert('Talep detayı kaydı yok. Önce 📄 Talep Detayı Yükle ile dosyayı yükleyin.'); return; }
+  const { goster } = talepIptalFiltrele();
+  if (!goster.length) { alert('Seçilen filtreye uyan kayıt yok.'); return; }
+  const satirlar = goster.map(t => ({
+    'Malzeme Adı': t.malzemeAdi || '',
+    'Taşınır Kodu': t.tasinir || '',
+    'Şartname No / Jenerik Kodu': t.sartname || '',
+    'IKN': t.ikn || '',
+    'İhale Tarihi': t.tarih || '',
+    'Sipariş Parti No': t.parti || '',
+    'Miktar': (t.miktar === '' || t.miktar == null) ? '' : t.miktar,
+    'Ölçü': t.olcu || '',
+    'Alım Yapılan Firma': t.firma || '',
+    'Alımı Yapılan Ürün': t.urun || '',
+    'Satış Birim Fiyatı (TL)': (t.fiyat === '' || t.fiyat == null) ? '' : t.fiyat,
+    'Talep Durumu': t.talepDurum || '',
+    'Alım Durumu': t.alimDurum || ''
+  }));
+  const ws = XLSX.utils.json_to_sheet(satirlar);
+  const wb = XLSX.utils.book_new();
+  excelIndir(wb, ws, 'İhale İptal', `ihale_iptal_talepleri_${tarihDamga()}.xlsx`);
 }
 /* ℹ️ ekranında gösterilen sipariş satırı (özet alanları) */
 function dmoSatirOzet(r) {
@@ -6417,6 +6832,8 @@ function dmoIsSatirlari() {
 function dmoIsListesiRender() {
   if (!sekmeAktifMi('dmois')) { kirliSekmeler.add('dmois'); return; }
   kirliSekmeler.delete('dmois');
+  /* Aynı sekmedeki talep detayı (ihale iptal) paneli de tazelenir. */
+  talepIptalRender();
   const tbody = document.getElementById('dmoIsTbody');
   if (!tbody) return;
   const q = trLower((document.getElementById('dmoIsArama') || {}).value || '');
